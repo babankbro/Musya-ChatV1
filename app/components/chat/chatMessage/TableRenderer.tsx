@@ -1,50 +1,149 @@
 'use client';
 
+import React from 'react';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+interface TableData {
+  title?: string;
+  headers?: string[];
+  columns?: string[];
+  rows: (string | number)[][];
+}
+
 interface TableRendererProps {
   tableData: unknown;
   size?: 'sm' | 'md' | 'lg';
   className?: string;
 }
 
-export function TableRenderer({ tableData, size = 'md', className = '' }: TableRendererProps) {
-  let headers: string[] = [];
-  let rows: string[][] = [];
+export const TableRenderer: React.FC<TableRendererProps> = ({ tableData, size = 'md', className }) => {
+  if (!tableData) return null;
 
-  try {
-    const data = typeof tableData === 'string' ? JSON.parse(tableData) : tableData as Record<string, unknown>;
-    if (Array.isArray(data) && data.length > 0) {
-      headers = Object.keys(data[0] as object);
-      rows = (data as Record<string, unknown>[]).map(row => headers.map(h => String(row[h] ?? '')));
-    } else if (data && typeof data === 'object' && 'headers' in data && 'rows' in data) {
-      headers = (data as { headers: string[]; rows: string[][] }).headers;
-      rows = (data as { headers: string[]; rows: string[][] }).rows;
+  const td = tableData as any;
+
+  const normalizeKey = (value: any): string =>
+    String(value ?? '').toLowerCase().replace(/[\s_\-()\[\]{}:]+/g, '');
+
+  const isEmptyCell = (value: any): boolean => {
+    if (value === null || value === undefined) return true;
+    const text = String(value).trim().toLowerCase();
+    return text === '' || text === '-' || text === 'null' || text === 'undefined';
+  };
+
+  const sizeClass = size === 'sm' ? 'ai-table-sm' : size === 'lg' ? 'ai-table-lg' : '';
+
+  const rawHeaders = td.columns || td.headers || td.header || [];
+  let rawRows = td.rows || td.data || td.items || [];
+
+  if (Array.isArray(tableData)) {
+    rawRows = tableData;
+  }
+
+  let processedHeaders = [...rawHeaders];
+  let processedRows = Array.isArray(rawRows) ? [...rawRows] : [];
+
+  if (processedRows.length > 0 && typeof processedRows[0] === 'object' && !Array.isArray(processedRows[0])) {
+    const firstRowObj = processedRows[0] as Record<string, any>;
+    const objectKeys = Object.keys(firstRowObj);
+
+    if (processedHeaders.length === 0) {
+      processedHeaders = objectKeys;
     }
-  } catch { return null; }
 
-  if (!headers.length) return null;
+    const normalizedObjectKeyMap = new Map<string, string>();
+    objectKeys.forEach((key) => normalizedObjectKeyMap.set(normalizeKey(key), key));
 
-  const sizeClass = { sm: 'ai-table-sm', md: '', lg: 'ai-table-lg' }[size];
+    const mappedRows = processedRows.map((rowObj: any) => {
+      if (typeof rowObj === 'object' && !Array.isArray(rowObj)) {
+        return processedHeaders.map((header: any) => {
+          const rawHeader = typeof header === 'object' && header !== null
+            ? (header.header || header.label || header.name || header.title || '')
+            : String(header ?? '');
+          const direct = rowObj[rawHeader] ?? rowObj[String(rawHeader)];
+          if (direct !== undefined) return direct;
+          const mappedKey = normalizedObjectKeyMap.get(normalizeKey(rawHeader));
+          if (mappedKey) return rowObj[mappedKey];
+          return '';
+        });
+      }
+      return rowObj;
+    });
+
+    const firstMapped = Array.isArray(mappedRows[0]) ? mappedRows[0] : [];
+    const hasAnyMappedValue = firstMapped.some((cell: any) => !isEmptyCell(cell));
+
+    if (!hasAnyMappedValue) {
+      processedHeaders = objectKeys;
+      processedRows = processedRows.map((rowObj: any) => {
+        if (typeof rowObj === 'object' && !Array.isArray(rowObj)) {
+          return processedHeaders.map((key: any) => rowObj[String(key)] ?? '');
+        }
+        return rowObj;
+      });
+    } else {
+      processedRows = mappedRows;
+    }
+  }
+
+  if (Array.isArray(processedRows)) {
+    processedRows = processedRows.filter((row: any) => {
+      if (Array.isArray(row)) return row.some((cell) => !isEmptyCell(cell));
+      if (typeof row === 'object' && row !== null) return Object.values(row).some((cell) => !isEmptyCell(cell));
+      return !isEmptyCell(row);
+    });
+  }
+
+  const headers = processedHeaders;
+  const rows = processedRows;
 
   return (
-    <div className={`mt-3 overflow-x-auto rounded-lg border border-gray-200 ${className}`}>
-      <table className={`ai-table ${sizeClass}`}>
-        <thead>
-          <tr className="bg-orange-500 text-white">
-            {headers.map((h, i) => (
-              <th key={i} className="px-3 py-2 text-left text-xs font-semibold whitespace-nowrap">{h}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, ri) => (
-            <tr key={ri} className={ri % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
-              {row.map((cell, ci) => (
-                <td key={ci} className="px-3 py-2 text-xs text-gray-700 border-b border-gray-100">{cell}</td>
+    <div className={`bg-white rounded-lg shadow-xl border border-gray-200 my-4 overflow-hidden ${className ?? ''}`}>
+      {(td as TableData).title && (
+        <div className="px-5 py-4 border-b border-gray-100 bg-gray-50/50">
+          <h3 className="text-lg font-bold text-gray-800 flex items-center gap-2">
+            <div className="w-1 h-5 bg-purple-600 rounded-full"></div>
+            {typeof (td as TableData).title === 'object' ? JSON.stringify((td as TableData).title) : (td as TableData).title}
+          </h3>
+        </div>
+      )}
+      <div className="overflow-auto max-h-[60vh]">
+        <table className={`ai-table ${sizeClass} w-full table-auto min-w-full text-sm divide-y divide-gray-200`}>
+          <thead className="bg-[#fcfaff]">
+            <tr>
+              {Array.isArray(headers) && headers.map((header: any, index: number) => (
+                <th key={index} className="px-4 py-3 text-left font-bold text-gray-700 border-b-2 border-purple-100 uppercase tracking-wider bg-purple-50/50">
+                  {typeof header === 'object' && header !== null
+                    ? (header.header || header.label || header.name || header.title || JSON.stringify(header))
+                    : String(header || '')}
+                </th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody className="bg-white divide-y divide-gray-100">
+            {Array.isArray(rows) && rows.map((row: any, rowIndex: number) => (
+              <tr key={rowIndex} className="hover:bg-purple-50/30 transition-colors">
+                {Array.isArray(row) ? row.map((cell: any, cellIndex: number) => (
+                  <td key={cellIndex} className="px-4 py-3 whitespace-normal break-words text-gray-600 leading-normal border-r border-gray-50 last:border-r-0">
+                    {String(cell ?? '')}
+                  </td>
+                )) : (
+                  <td colSpan={Array.isArray(headers) ? headers.length : 1} className="px-4 py-3 text-gray-600 italic">
+                    {typeof row === 'object' ? JSON.stringify(row) : String(row)}
+                  </td>
+                )}
+              </tr>
+            ))}
+            {(!Array.isArray(rows) || rows.length === 0) && (
+              <tr>
+                <td colSpan={Array.isArray(headers) ? headers.length : 1} className="px-6 py-10 text-center text-gray-400">
+                  ไม่มีข้อมูลแสดงในตาราง
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
-}
+};
+/* eslint-enable @typescript-eslint/no-explicit-any */

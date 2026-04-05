@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { IoAddOutline, IoChatbubbleOutline, IoTrashOutline, IoSettingsOutline, IoChevronBackOutline, IoChevronForwardOutline, IoLogOutOutline, IoPersonOutline, IoShieldCheckmarkOutline } from 'react-icons/io5';
+import { IoAddOutline, IoChatbubbleOutline, IoTrashOutline, IoChevronBackOutline, IoChevronForwardOutline, IoLogOutOutline, IoPersonOutline, IoShieldCheckmarkOutline } from 'react-icons/io5';
 import { useChatHistory } from '../hooks/useChatHistory';
 import LoginPopup from './auth/LoginPopup';
 import { hasAdminAccess } from '../utils/roleUtils';
@@ -11,10 +11,12 @@ interface SidebarProps {
   toggleSidebar: () => void;
   onSelectSession: (id: string) => void;
   onNewChat: () => void;
+  chatHistory?: ReturnType<typeof useChatHistory>;
 }
 
-export default function Sidebar({ isExpanded, toggleSidebar, onSelectSession, onNewChat }: SidebarProps) {
-  const { sessions, isLoading, deleteSession, loadSessions } = useChatHistory();
+export default function Sidebar({ isExpanded, toggleSidebar, onSelectSession, onNewChat, chatHistory }: SidebarProps) {
+  const ownHistory = useChatHistory();
+  const { sessions, isLoading, deleteSession, loadSessions } = chatHistory ?? ownHistory;
   const [user, setUser] = useState<{ name: string; email: string; role: string } | null>(null);
   const [loginOpen, setLoginOpen] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);

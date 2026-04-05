@@ -23,6 +23,7 @@ import { getCurrentUser } from '../../utils/auth';
 interface ChatInterfaceProps {
   onSelectSession: (id: string) => void;
   currentSessionId: string | null;
+  onSessionSaved?: () => void;
 }
 
 const TOOL_PROMPTS: Record<string, string> = {
@@ -34,7 +35,7 @@ const TOOL_PROMPTS: Record<string, string> = {
   'ค้นหาข้อมูล': PROMPT_SEARCH,
 };
 
-export default function ChatInterface({ onSelectSession, currentSessionId }: ChatInterfaceProps) {
+export default function ChatInterface({ onSelectSession, currentSessionId, onSessionSaved }: ChatInterfaceProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState('');
@@ -52,7 +53,7 @@ export default function ChatInterface({ onSelectSession, currentSessionId }: Cha
   const { detectTool, planAPICalls, runPlannedAPIs } = useAIRouter();
   const { streamChat } = useGeminiStream();
   const { searchRelevantFiles } = useFileSearch();
-  const { sanitizeTail, extractFollowUps, extractCharts, extractTables, extractPlanContent } = usePostProcess();
+  const { processContent } = usePostProcess();
 
   const searchParams = useSearchParams();
 
@@ -66,11 +67,12 @@ export default function ChatInterface({ onSelectSession, currentSessionId }: Cha
   useEffect(() => {
     if (currentSessionId && currentSessionId !== sessionId) {
       loadSessionData(currentSessionId);
-    } else if (!currentSessionId && sessionId) {
+    } else if (!currentSessionId) {
       setMessages([]);
       setSessionId(null);
       setPlanContent('');
       setShowPlanPanel(false);
+      setFollowUps([]);
     }
   }, [currentSessionId]);
 
@@ -153,34 +155,62 @@ export default function ChatInterface({ onSelectSession, currentSessionId }: Cha
         abortRef.current.signal,
       );
 
-      const sanitized = sanitizeTail(fullText);
-      const { cleanText: withoutFollowUps, followUps: fups } = extractFollowUps(sanitized);
-      const { cleanText: withoutCharts, charts } = extractCharts(withoutFollowUps);
-      const { cleanText: withoutTables, tables } = extractTables(withoutCharts);
-      const { cleanText: finalText, planContent: plan2 } = extractPlanContent(withoutTables);
+      const processed = processContent(fullText);
 
-      if (plan2) { setPlanContent(plan2); setShowPlanPanel(true); }
-      setFollowUps(fups);
+      if (processed.planContent) { setPlanContent(processed.planContent); setShowPlanPanel(true); }
+      setFollowUps(processed.followUps);
 
+      const finalText = processed.content;
       setMessages(prev => prev.map(m =>
         m.id === assistantId
-          ? { ...m, content: finalText, charts: charts as Message['charts'], tables: tables as Message['tables'], planContent: plan2 || undefined }
+          ? {
+              ...m,
+              content: finalText,
+              charts: processed.charts.length > 0 ? processed.charts : undefined,
+              tables: processed.tables.length > 0 ? processed.tables : undefined,
+              maps: processed.maps.length > 0 ? processed.maps : undefined,
+              codeBlocks: processed.codeBlocks.length > 0 ? processed.codeBlocks : undefined,
+              planContent: processed.planContent || undefined,
+              isNewMessage: true,
+            }
           : m
       ));
 
       const user = getCurrentUser();
+      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+      // Build full message list using updater to avoid stale closure
+      const savedMsgs = messages
+        .filter(m => m.role !== 'assistant' || m.id !== assistantId)
+        .concat([
+          { id: userMsg.id, role: 'user' as const, content: userText },
+          { id: assistantId, role: 'assistant' as const, content: finalText },
+        ]);
       if (user?.id) {
-        const allMsgs = [...messages, userMsg, { id: assistantId, role: 'assistant' as const, content: finalText }];
-        const token = localStorage.getItem('token');
-        await fetch('/api/chat/sessions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify({
-            sessionId: sid, userId: user.id,
-            title: generateSessionTitle(userText),
-            messages: allMsgs.map(m => ({ role: m.role, content: m.content, timestamp: new Date().toISOString() })),
-          }),
-        }).catch(() => {/* ignore */});
+        try {
+          await fetch('/api/chat/sessions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+            body: JSON.stringify({
+              sessionId: sid, userId: user.id,
+              title: generateSessionTitle(userText),
+              messages: savedMsgs.map(m => ({ role: m.role, content: m.content, timestamp: new Date().toISOString() })),
+            }),
+          });
+          onSessionSaved?.();
+        } catch { /* ignore */ }
+      } else {
+        // Not logged in — save to localStorage via saveChatSession
+        const now = new Date().toISOString();
+        await saveChatSession({
+          id: sid,
+          title: generateSessionTitle(userText),
+          messages: savedMsgs.map(m => ({ role: m.role as 'user' | 'assistant' | 'system', content: m.content, timestamp: now })),
+          createdAt: now,
+          updatedAt: now,
+          messageCount: savedMsgs.filter(m => m.role !== 'system').length,
+          preview: generatePreview(savedMsgs.map(m => ({ role: m.role as 'user' | 'assistant' | 'system', content: m.content, timestamp: now }))),
+        });
+        onSessionSaved?.();
       }
     } catch (err) {
       if (!stopRef.current) {
@@ -227,18 +257,25 @@ export default function ChatInterface({ onSelectSession, currentSessionId }: Cha
               onRegenerate={() => {}}
               onCopy={(c) => navigator.clipboard.writeText(c)}
               onEdit={() => {}}
-              onTypingComplete={() => {}}
+              onTypingComplete={(id) => setMessages(prev => prev.map(m => m.id === id ? { ...m, isNewMessage: false } : m))}
               onViewPlan={(c) => { setPlanContent(c); setShowPlanPanel(true); }}
             />
           )}
         </div>
         {followUps.length > 0 && !isLoading && (
-          <div className="px-4 pb-2 flex flex-wrap gap-2">
-            {followUps.map((f, i) => (
-              <button key={i} onClick={() => handleFollowUp(f)} className="text-xs bg-orange-50 border border-orange-200 text-orange-700 px-3 py-1.5 rounded-full hover:bg-orange-100 transition-colors">
-                {f}
-              </button>
-            ))}
+          <div className="px-4 pb-3 pt-1 border-t border-gray-100">
+            <p className="text-xs text-gray-400 mb-2 font-medium">ไกด์แนะนำคำถามต่อไป</p>
+            <div className="flex flex-wrap gap-2">
+              {followUps.map((f, i) => (
+                <button
+                  key={i}
+                  onClick={() => handleFollowUp(f)}
+                  className="text-xs bg-orange-50 border border-orange-200 text-orange-700 px-3 py-1.5 rounded-full hover:bg-orange-100 hover:border-orange-300 active:scale-95 transition-all"
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         <ChatInputArea onSend={handleSend} isLoading={isLoading} onStop={handleStop} />
